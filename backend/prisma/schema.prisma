@@ -1,0 +1,1023 @@
+// This is your Prisma schema file
+// Learn more: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================================================
+// CORE: TENANTS & USERS
+// ============================================================================
+
+model Tenant {
+  id         String       @id @default(cuid())
+  clerkOrgId String       @unique
+  name       String
+  status     TenantStatus @default(ACTIVE)
+  
+  // Settings
+  settings   Json?
+  
+  // Timestamps
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+  
+  // Relations
+  users                User[]
+  informationsverbaende Informationsverbund[]
+  assets               Asset[]
+  
+  @@index([clerkOrgId])
+  @@map("tenants")
+}
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+  DELETED
+}
+
+model User {
+  id           String   @id @default(cuid())
+  tenantId     String
+  clerkUserId  String   @unique
+  
+  email        String
+  firstName    String?
+  lastName     String?
+  role         UserRole @default(MEMBER)
+  isSuperAdmin Boolean  @default(false)
+  
+  // Timestamps
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  lastLoginAt  DateTime?
+  
+  // Relations
+  tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  verbundAccess VerbundUserAccess[]
+  
+  @@unique([tenantId, clerkUserId])
+  @@index([tenantId])
+  @@index([clerkUserId])
+  @@map("users")
+}
+
+enum UserRole {
+  SUPER_ADMIN      // System-wide (you)
+  TENANT_ADMIN     // Tenant-level admin
+  ISMS_MANAGER     // ISMS responsible
+  DEPARTMENT_HEAD  // Department leader
+  MEMBER           // Regular user
+  AUDITOR          // Read-only auditor
+}
+
+// ============================================================================
+// INFORMATIONSVERBUND (Security Domains)
+// ============================================================================
+
+model Informationsverbund {
+  id          String        @id @default(cuid())
+  tenantId    String
+  
+  name        String
+  description String?       @db.Text
+  
+  // Scope/Type
+  scope       VerbundScope?
+  scopeValue  String?
+  
+  // Status
+  status      VerbundStatus @default(ACTIVE)
+  
+  // Metadata
+  createdAt   DateTime      @default(now())
+  createdBy   String
+  updatedAt   DateTime      @updatedAt
+  
+  // Relations
+  tenant      Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  assets      Asset[]
+  userAccess  VerbundUserAccess[]
+  
+  @@index([tenantId])
+  @@index([tenantId, status])
+  @@map("informationsverbaende")
+}
+
+enum VerbundScope {
+  COUNTRY
+  DEPARTMENT
+  LOCATION
+  PROJECT
+  BUSINESS_UNIT
+  SUBSIDIARY
+  CUSTOM
+}
+
+enum VerbundStatus {
+  ACTIVE
+  ARCHIVED
+  DELETED
+}
+
+// ============================================================================
+// USER ACCESS PER VERBUND
+// ============================================================================
+
+model VerbundUserAccess {
+  id                    String              @id @default(cuid())
+  tenantId              String
+  informationsverbundId String
+  userId                String
+  
+  // Role & Permissions
+  role                  VerbundRole
+  canViewDetails        Boolean             @default(true)
+  canEdit               Boolean             @default(false)
+  canManageUsers        Boolean             @default(false)
+  canManageModules      Boolean             @default(false)
+  
+  // Default verbund for user
+  isDefault             Boolean             @default(false)
+  
+  // Metadata
+  grantedAt             DateTime            @default(now())
+  grantedBy             String
+  
+  // Relations
+  informationsverbund   Informationsverbund @relation(fields: [informationsverbundId], references: [id], onDelete: Cascade)
+  user                  User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@unique([informationsverbundId, userId])
+  @@index([tenantId, userId])
+  @@index([informationsverbundId])
+  @@map("verbund_user_access")
+}
+
+enum VerbundRole {
+  ADMIN      // Full rights in verbund
+  EDITOR     // Can edit assets/modules
+  VIEWER     // Can view everything
+  LIMITED    // Sees only linked assets without details
+}
+
+// ============================================================================
+// ASSETS: Polymorphic Base + Type-Specific Tables
+// ============================================================================
+
+model Asset {
+  id                    String              @id @default(cuid())
+  tenantId              String
+  informationsverbundId String
+  type                  AssetType
+  
+  // Common fields
+  name                  String
+  description           String?             @db.Text
+  status                AssetStatus         @default(ACTIVE)
+  
+  // Responsible person
+  responsibleUserId     String?
+  
+  // Decommissioning
+  decommissionedAt      DateTime?
+  decommissionedBy      String?
+  decommissionReason    String?             @db.Text
+  
+  // Timestamps
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+  
+  // Relations
+  tenant                Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  informationsverbund   Informationsverbund @relation(fields: [informationsverbundId], references: [id])
+  
+  // Type-specific details (one-to-one)
+  itSystem              ITSystem?
+  information           Information?
+  businessProcess       BusinessProcess?
+  
+  // Protection Need
+  protectionNeed        ProtectionNeed?
+  
+  // Module Assignments
+  moduleAssignments     AssetModuleAssignment[]
+  
+  // Links to other assets
+  processInformationLinks ProcessInformationLink[] @relation("ProcessAsset")
+  informationLinks        ProcessInformationLink[] @relation("InformationAsset")
+  
+  processITLinks          ProcessITSystemLink[]    @relation("ProcessAsset")
+  itSystemLinks           ProcessITSystemLink[]    @relation("ITSystemAsset")
+  
+  // Asset Groups
+  groupMemberships      AssetGroupMember[]
+  
+  @@index([tenantId, informationsverbundId])
+  @@index([tenantId, informationsverbundId, type])
+  @@index([tenantId, informationsverbundId, status])
+  @@index([tenantId, responsibleUserId])
+  @@map("assets")
+}
+
+enum AssetType {
+  IT_SYSTEM
+  INFORMATION
+  BUSINESS_PROCESS
+}
+
+enum AssetStatus {
+  ACTIVE
+  INACTIVE
+  DECOMMISSIONED
+}
+
+// ============================================================================
+// ASSET TYPE: IT Systems
+// ============================================================================
+
+model ITSystem {
+  id           String       @id
+  assetId      String       @unique
+  
+  // IT System specific fields
+  hostname     String?
+  ipAddress    String?
+  systemType   ITSystemType
+  osType       String?
+  osVersion    String?
+  location     String?
+  
+  // Network information
+  networkZone  String?
+  
+  // Hardware details
+  manufacturer String?
+  model        String?
+  serialNumber String?
+  
+  // Metadata
+  metadata     Json?
+  
+  // Relations
+  asset        Asset        @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  
+  @@index([systemType])
+  @@map("it_systems")
+}
+
+enum ITSystemType {
+  SERVER
+  CLIENT
+  NETWORK_DEVICE
+  MOBILE_DEVICE
+  PRINTER
+  STORAGE
+  VIRTUALIZATION_HOST
+  CONTAINER_HOST
+  OTHER
+}
+
+// ============================================================================
+// ASSET TYPE: Information
+// ============================================================================
+
+model Information {
+  id                   String  @id
+  assetId              String  @unique
+  
+  // Information specific fields
+  dataClassification   String?
+  dataCategory         String?
+  
+  // Personal data?
+  containsPersonalData Boolean @default(false)
+  gdprCategory         String?
+  
+  // Retention
+  retentionPeriod      String?
+  
+  // Metadata
+  metadata             Json?
+  
+  // Relations
+  asset                Asset   @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  
+  @@map("information_assets")
+}
+
+// ============================================================================
+// ASSET TYPE: Business Processes
+// ============================================================================
+
+model BusinessProcess {
+  id                  String  @id
+  assetId             String  @unique
+  
+  // Process specific fields
+  processOwner        String?
+  department          String?
+  
+  // Criticality
+  businessCriticality String?
+  
+  // Process details
+  processSteps        Json?
+  
+  // Metadata
+  metadata            Json?
+  
+  // Relations
+  asset               Asset   @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  
+  @@map("business_processes")
+}
+
+// ============================================================================
+// ASSET RELATIONSHIPS
+// ============================================================================
+
+model ProcessInformationLink {
+  id                   String   @id @default(cuid())
+  tenantId             String
+  
+  processId            String
+  informationId        String
+  
+  // Cross-Verbund Tracking
+  processVerbundId     String
+  informationVerbundId String
+  isCrossVerbund       Boolean  @default(false)
+  
+  // Context
+  linkType             String?
+  
+  createdAt            DateTime @default(now())
+  
+  // Relations
+  process              Asset    @relation("ProcessAsset", fields: [processId], references: [id], onDelete: Cascade)
+  information          Asset    @relation("InformationAsset", fields: [informationId], references: [id], onDelete: Cascade)
+  
+  @@unique([tenantId, processId, informationId])
+  @@index([tenantId, processVerbundId])
+  @@index([tenantId, informationVerbundId])
+  @@index([tenantId, isCrossVerbund])
+  @@map("process_information_links")
+}
+
+model ProcessITSystemLink {
+  id                String   @id @default(cuid())
+  tenantId          String
+  
+  processId         String
+  itSystemId        String
+  
+  // Cross-Verbund Tracking
+  processVerbundId  String
+  itSystemVerbundId String
+  isCrossVerbund    Boolean  @default(false)
+  
+  // Context
+  linkType          String?
+  
+  createdAt         DateTime @default(now())
+  
+  // Relations
+  process           Asset    @relation("ProcessAsset", fields: [processId], references: [id], onDelete: Cascade)
+  itSystem          Asset    @relation("ITSystemAsset", fields: [itSystemId], references: [id], onDelete: Cascade)
+  
+  @@unique([tenantId, processId, itSystemId])
+  @@index([tenantId, processVerbundId])
+  @@index([tenantId, itSystemVerbundId])
+  @@index([tenantId, isCrossVerbund])
+  @@map("process_it_system_links")
+}
+
+// ============================================================================
+// PROTECTION NEEDS (CIA)
+// ============================================================================
+
+model ProtectionNeed {
+  id                    String     @id @default(cuid())
+  tenantId              String
+  assetId               String     @unique
+  
+  // Confidentiality
+  confidentiality       CIALevel
+  confidentialitySource SourceType
+  confidentialityOrigin String?
+  
+  // Integrity
+  integrity             CIALevel
+  integritySource       SourceType
+  integrityOrigin       String?
+  
+  // Availability
+  availability          CIALevel
+  availabilitySource    SourceType
+  availabilityOrigin     String?
+  
+  // Metadata
+  lastInheritedAt       DateTime?
+  lastInheritedBy       String?
+  manuallySetAt         DateTime?
+  manuallySetBy         String?
+  
+  createdAt             DateTime   @default(now())
+  updatedAt             DateTime   @updatedAt
+  
+  // Relations
+  asset                 Asset      @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  
+  @@index([tenantId, assetId])
+  @@map("protection_needs")
+}
+
+enum CIALevel {
+  NORMAL
+  HIGH
+  VERY_HIGH
+}
+
+enum SourceType {
+  MANUAL
+  INHERITED
+  CALCULATED
+}
+
+// ============================================================================
+// CROSS-VERBUND PROTECTION NEED INHERITANCE
+// ============================================================================
+
+model ProtectionNeedInheritanceRequest {
+  id                     String                    @id @default(cuid())
+  tenantId               String
+  
+  // Source
+  sourceAssetId          String
+  sourceVerbundId        String
+  
+  // Target
+  targetAssetId          String
+  targetVerbundId        String
+  
+  // Request details
+  requestedBy            String
+  requestedAt            DateTime                  @default(now())
+  
+  // Approval
+  status                 InheritanceRequestStatus  @default(PENDING)
+  approvedBy             String?
+  approvedAt             DateTime?
+  rejectedReason         String?                   @db.Text
+  
+  // What to inherit
+  inheritConfidentiality Boolean
+  inheritIntegrity       Boolean
+  inheritAvailability    Boolean
+  
+  @@index([tenantId, status])
+  @@index([targetVerbundId, status])
+  @@map("protection_need_inheritance_requests")
+}
+
+enum InheritanceRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  COMPLETED
+}
+
+// ============================================================================
+// ASSET GROUPS (BSI Grouping Rules)
+// ============================================================================
+
+model AssetGroup {
+  id          String             @id @default(cuid())
+  tenantId    String
+  
+  name        String
+  description String?            @db.Text
+  groupType   String?
+  
+  // Criteria for grouping
+  criteria    Json?
+  
+  createdAt   DateTime           @default(now())
+  createdBy   String
+  
+  // Relations
+  members     AssetGroupMember[]
+  
+  @@index([tenantId])
+  @@map("asset_groups")
+}
+
+model AssetGroupMember {
+  id       String     @id @default(cuid())
+  tenantId String
+  
+  groupId  String
+  assetId  String
+  
+  addedAt  DateTime   @default(now())
+  addedBy  String
+  
+  // Relations
+  group    AssetGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  asset    Asset      @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  
+  @@unique([groupId, assetId])
+  @@index([tenantId, groupId])
+  @@index([tenantId, assetId])
+  @@map("asset_group_members")
+}
+
+// ============================================================================
+// BSI IT-GRUNDSCHUTZ: Modules
+// ============================================================================
+
+model BSIModule {
+  id          String                  @id
+  
+  // Module metadata
+  identifier  String                  @unique
+  title       String
+  layer       BSILayer
+  
+  description String?                 @db.Text
+  
+  // Scope
+  scope       String?                 @db.Text
+  
+  // Threats
+  threats     Json?
+  
+  // Version
+  edition     String
+  
+  // Status
+  isActive    Boolean                 @default(true)
+  
+  createdAt   DateTime                @default(now())
+  updatedAt   DateTime                @updatedAt
+  
+  // Relations
+  requirements      BSIRequirement[]
+  assetAssignments  AssetModuleAssignment[]
+  
+  @@index([layer])
+  @@index([identifier])
+  @@map("bsi_modules")
+}
+
+enum BSILayer {
+  APP
+  SYS
+  NET
+  INF
+  ORP
+  CON
+  OPS
+  DER
+}
+
+// ============================================================================
+// BSI: Requirements
+// ============================================================================
+
+model BSIRequirement {
+  id              String                      @id @default(cuid())
+  moduleId        String
+  
+  // Requirement metadata
+  identifier      String
+  title           String
+  text            String                      @db.Text
+  level           RequirementLevel
+  
+  // Order within module
+  orderIndex      Int
+  
+  // Implementation hints
+  hints           String?                     @db.Text
+  
+  createdAt       DateTime                    @default(now())
+  updatedAt       DateTime                    @updatedAt
+  
+  // Relations
+  module          BSIModule                   @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  checkQuestions  BSICheckQuestion[]
+  implementations RequirementImplementation[]
+  
+  @@unique([moduleId, identifier])
+  @@index([moduleId, level])
+  @@map("bsi_requirements")
+}
+
+enum RequirementLevel {
+  BASIS
+  STANDARD
+  ERHOEHT
+}
+
+// ============================================================================
+// BSI: Check Questions
+// ============================================================================
+
+model BSICheckQuestion {
+  id            String                @id @default(cuid())
+  requirementId String
+  
+  // Question details
+  text          String                @db.Text
+  orderIndex    Int
+  
+  // Optional guidance
+  guidance      String?               @db.Text
+  
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+  
+  // Relations
+  requirement   BSIRequirement        @relation(fields: [requirementId], references: [id], onDelete: Cascade)
+  answers       CheckQuestionAnswer[]
+  
+  @@index([requirementId, orderIndex])
+  @@map("bsi_check_questions")
+}
+
+// ============================================================================
+// MODULE ASSIGNMENTS (Asset ↔ Module)
+// ============================================================================
+
+model AssetModuleAssignment {
+  id                      String                      @id @default(cuid())
+  tenantId                String
+  
+  assetId                 String
+  moduleId                String
+  
+  // Assignment metadata
+  status                  AssignmentStatus            @default(NOT_STARTED)
+  assignedAt              DateTime                    @default(now())
+  assignedBy              String
+  
+  // AI suggestion metadata
+  suggestedByAI           Boolean                     @default(false)
+  aiConfidence            Float?
+  
+  // Completion tracking (cached)
+  totalRequirements       Int                         @default(0)
+  implementedRequirements Int                         @default(0)
+  completionRate          Float                       @default(0)
+  
+  lastUpdated             DateTime                    @updatedAt
+  
+  // Relations
+  asset                   Asset                       @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  module                  BSIModule                   @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  implementations         RequirementImplementation[]
+  
+  @@unique([tenantId, assetId, moduleId])
+  @@index([tenantId, assetId])
+  @@index([tenantId, moduleId])
+  @@index([tenantId, status])
+  @@map("asset_module_assignments")
+}
+
+enum AssignmentStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  REVIEW
+  COMPLETED
+}
+
+// ============================================================================
+// REQUIREMENT IMPLEMENTATIONS
+// ============================================================================
+
+model RequirementImplementation {
+  id                 String                @id @default(cuid())
+  tenantId           String
+  
+  assignmentId       String
+  requirementId      String
+  
+  // Implementation details
+  status             ImplementationStatus  @default(NOT_IMPLEMENTED)
+  implementationText String?               @db.Text
+  
+  // Responsibility
+  responsibleUserId  String?
+  dueDate            DateTime?
+  completedAt        DateTime?
+  
+  // Notes
+  notes              String?               @db.Text
+  
+  // Versioning (optimistic locking)
+  version            Int                   @default(1)
+  
+  // Metadata
+  lastSavedAt        DateTime              @updatedAt
+  lastSavedBy        String?
+  
+  createdAt          DateTime              @default(now())
+  updatedAt          DateTime              @updatedAt
+  
+  // Relations
+  assignment         AssetModuleAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  requirement        BSIRequirement        @relation(fields: [requirementId], references: [id], onDelete: Cascade)
+  checkAnswers       CheckQuestionAnswer[]
+  evidences          Evidence[]
+  
+  @@unique([tenantId, assignmentId, requirementId])
+  @@index([tenantId, assignmentId])
+  @@index([tenantId, status])
+  @@index([responsibleUserId, dueDate])
+  @@map("requirement_implementations")
+}
+
+enum ImplementationStatus {
+  NOT_IMPLEMENTED
+  PARTIALLY_IMPLEMENTED
+  IMPLEMENTED
+  NOT_APPLICABLE
+}
+
+// ============================================================================
+// CHECK QUESTION ANSWERS
+// ============================================================================
+
+model CheckQuestionAnswer {
+  id               String                    @id @default(cuid())
+  tenantId         String
+  
+  implementationId String
+  checkQuestionId  String
+  
+  // Answer
+  answer           String?                   @db.Text
+  status           CheckAnswerStatus         @default(NOT_ANSWERED)
+  
+  // Metadata
+  answeredBy       String?
+  answeredAt       DateTime?
+  
+  createdAt        DateTime                  @default(now())
+  updatedAt        DateTime                  @updatedAt
+  
+  // Relations
+  implementation   RequirementImplementation @relation(fields: [implementationId], references: [id], onDelete: Cascade)
+  checkQuestion    BSICheckQuestion          @relation(fields: [checkQuestionId], references: [id], onDelete: Cascade)
+  
+  @@unique([tenantId, implementationId, checkQuestionId])
+  @@index([tenantId, implementationId])
+  @@map("check_question_answers")
+}
+
+enum CheckAnswerStatus {
+  NOT_ANSWERED
+  ANSWERED
+  NOT_APPLICABLE
+}
+
+// ============================================================================
+// EVIDENCE / NACHWEISE
+// ============================================================================
+
+model Evidence {
+  id               String                    @id @default(cuid())
+  tenantId         String
+  
+  implementationId String
+  
+  // File metadata
+  fileName         String
+  fileSize         Int
+  mimeType         String
+  storageKey       String
+  
+  // Description
+  description      String?                   @db.Text
+  
+  uploadedBy       String
+  uploadedAt       DateTime                  @default(now())
+  
+  // Relations
+  implementation   RequirementImplementation @relation(fields: [implementationId], references: [id], onDelete: Cascade)
+  
+  @@index([tenantId, implementationId])
+  @@map("evidences")
+}
+
+// ============================================================================
+// MEASURES (Maßnahmen)
+// ============================================================================
+
+model Measure {
+  id                     String          @id @default(cuid())
+  tenantId               String
+  
+  // Measure details
+  title                  String
+  description            String?         @db.Text
+  
+  // Assignment
+  assignedTo             String?
+  dueDate                DateTime?
+  priority               MeasurePriority @default(MEDIUM)
+  
+  // Status
+  status                 MeasureStatus   @default(OPEN)
+  
+  // Links to requirements
+  relatedImplementations Json?
+  
+  // Progress
+  progressPercent        Int             @default(0)
+  
+  createdAt              DateTime        @default(now())
+  createdBy              String
+  updatedAt              DateTime        @updatedAt
+  completedAt            DateTime?
+  
+  @@index([tenantId, status])
+  @@index([tenantId, assignedTo])
+  @@index([dueDate])
+  @@map("measures")
+}
+
+enum MeasurePriority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum MeasureStatus {
+  OPEN
+  IN_PROGRESS
+  BLOCKED
+  COMPLETED
+  CANCELLED
+}
+
+// ============================================================================
+// IMPORT JOBS (AI-Assisted Module Import)
+// ============================================================================
+
+model ImportJob {
+  id               String          @id @default(cuid())
+  tenantId         String
+  
+  // File information
+  fileName         String
+  fileSize         Int
+  storageKey       String
+  
+  // Virus scan
+  virusScanStatus  VirusScanStatus @default(PENDING)
+  virusScanResult  String?
+  virusScanAt      DateTime?
+  
+  // Import metadata
+  targetModuleId   String?
+  
+  // Extracted data
+  extractedData    Json?
+  
+  // Status
+  status           ImportJobStatus @default(PENDING)
+  
+  // Review
+  reviewedBy       String?
+  reviewedAt       DateTime?
+  reviewNotes      String?         @db.Text
+  
+  // Timestamps
+  createdAt        DateTime        @default(now())
+  createdBy        String
+  processedAt      DateTime?
+  
+  @@index([tenantId, status])
+  @@index([createdBy])
+  @@map("import_jobs")
+}
+
+enum VirusScanStatus {
+  PENDING
+  SCANNING
+  CLEAN
+  INFECTED
+  SCAN_FAILED
+}
+
+enum ImportJobStatus {
+  PENDING
+  PROCESSING
+  REVIEW_REQUIRED
+  APPROVED
+  REJECTED
+  COMPLETED
+  FAILED
+}
+
+// ============================================================================
+// FEEDBACK SUBMISSIONS
+// ============================================================================
+
+model FeedbackSubmission {
+  id          String         @id @default(cuid())
+  tenantId    String
+  userId      String?
+  
+  // Feedback details
+  type        FeedbackType
+  message     String         @db.Text
+  
+  // Context
+  url         String?
+  userAgent   String?
+  screenshot  String?
+  
+  // Status
+  status      FeedbackStatus @default(OPEN)
+  resolvedBy  String?
+  resolvedAt  DateTime?
+  response    String?        @db.Text
+  
+  createdAt   DateTime       @default(now())
+  
+  @@index([tenantId, status])
+  @@index([type, status])
+  @@map("feedback_submissions")
+}
+
+enum FeedbackType {
+  BUG
+  FEATURE_REQUEST
+  QUESTION
+  OTHER
+}
+
+enum FeedbackStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+}
+
+// ============================================================================
+// AUDIT LOG
+// ============================================================================
+
+model AuditLog {
+  id             String      @id @default(cuid())
+  tenantId       String
+  
+  // Action details
+  userId         String
+  action         AuditAction
+  entityType     String
+  entityId       String
+  
+  // Changes
+  oldValue       Json?
+  newValue       Json?
+  
+  // Context
+  ipAddress      String?
+  userAgent      String?
+  
+  timestamp      DateTime    @default(now())
+  
+  // Retention (3 years)
+  retentionUntil DateTime    @default(dbgenerated("NOW() + INTERVAL '3 years'"))
+  
+  @@index([tenantId, entityType, entityId])
+  @@index([tenantId, userId])
+  @@index([tenantId, timestamp])
+  @@index([retentionUntil])
+  @@map("audit_logs")
+}
+
+enum AuditAction {
+  CREATE
+  UPDATE
+  DELETE
+  VIEW
+  EXPORT
+  INHERIT_PROTECTION_NEED
+  ASSIGN_MODULE
+  APPROVE_IMPORT
+  APPROVE_INHERITANCE
+  DECOMMISSION_ASSET
+}
+
